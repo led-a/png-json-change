@@ -61,7 +61,18 @@
   <section class="panel">
     <div class="row" style="justify-content:space-between"><h2 style="margin:0">4. JSON / ZIPファイル出力</h2><div class="actions" style="margin:0"><button id="previewJson" class="secondary" type="button">JSONを生成・確認</button><button id="downloadJson" class="secondary" type="button">JSONをダウンロード</button><button id="downloadZip" type="button">ZIPをダウンロード</button></div></div>
     <p class="help">ZIP内に <code>data/departureBoard/カテゴリID.json</code> として格納します。発車標の <code>loadDepartureBoardCategory()</code> が読み込める categories[0].items 形式です。解凍後、フォルダ構成を保ったままプロジェクトに追加してください。</p>
-    <label style="margin-top:10px">出力するカテゴリJSON<textarea id="jsonOutput" readonly spellcheck="false" placeholder="項目を登録して「JSONを生成・確認」を押してください"></textarea></label>
+    <div class="grid" style="margin-top:12px">
+      <label>読み込むJSONファイル<input id="jsonFile" type="file" accept=".json,application/json"></label>
+      <div>
+        <div class="small">JSONの読み込み</div>
+        <div class="actions" style="margin-top:5px">
+          <button id="loadJsonFile" class="secondary" type="button">ファイルを読み込む</button>
+          <button id="applyJson" class="secondary" type="button">テキストのJSONを反映</button>
+        </div>
+      </div>
+    </div>
+    <label style="margin-top:10px">カテゴリJSON<textarea id="jsonOutput" spellcheck="false" placeholder="JSONを生成するか、ここにJSONを貼り付けて「テキストのJSONを反映」を押してください"></textarea></label>
+    <p class="help">読み込める形式は、このツールが出力する <code>{"categories":[{"id":"...","name":"...","items":[...] }]}</code> 形式です。読み込んだJSONの項目は編集・追加・削除できます。</p>
     <p id="outputStatus" class="status"></p>
   </section>
 </main>
@@ -90,6 +101,38 @@ function renderItems(){const root=$('itemList');root.replaceChildren();$('itemCo
 function editItem(id){const item=items.find(v=>v.id===id);if(!item)return;editingItemId=id;$('itemId').value=item.id;$('itemName').value=item.name;$('itemNameEn').value=item.nameEn||'';itemVariants=structuredClone(item.variants||{});updateVariantList();setStatus('imageStatus',`「${item.name}」を編集中です。画像を追加して上書きできます。`,'ok');$('itemId').scrollIntoView({behavior:'smooth',block:'center'});}
 function buildJson(){const categoryId=$('categoryId').value.trim();const categoryName=$('categoryName').value.trim();if(!validId(categoryId))throw new Error('カテゴリIDは半角英数字・_・-で入力してください。');if(!categoryName)throw new Error('カテゴリ名を入力してください。');if(!items.length)throw new Error('項目を1つ以上登録してください。');return {categories:[{id:categoryId,name:categoryName,items}]};}
 function showJson(){try{$('jsonOutput').value=JSON.stringify(buildJson(),null,2);setStatus('outputStatus','カテゴリJSONを生成しました。JSON単体またはZIPで保存できます。','ok');}catch(error){setStatus('outputStatus',error.message,'error');}}
+function validateImportedJson(data){
+  if(!data||typeof data!=='object'||!Array.isArray(data.categories)||!data.categories.length)throw new Error('categories 配列が見つかりません。');
+  const category=data.categories[0];
+  if(!category||typeof category!=='object'||!validId(String(category.id||''))||typeof category.name!=='string'||!Array.isArray(category.items))throw new Error('カテゴリの形式が正しくありません。');
+  const importedItems=category.items.map((item,index)=>{
+    if(!item||typeof item!=='object'||!validId(String(item.id||''))||typeof item.name!=='string'||!item.variants||typeof item.variants!=='object'||Array.isArray(item.variants))throw new Error(`${index+1}番目の項目の形式が正しくありません。`);
+    const variants={};
+    for(const [lang,widths] of Object.entries(item.variants)){
+      if(!['ja','en'].includes(lang)||!widths||typeof widths!=='object'||Array.isArray(widths))throw new Error(`項目「${item.name}」のvariantsが正しくありません。`);
+      variants[lang]={};
+      for(const [units,bitmap] of Object.entries(widths)){
+        const width=Number(units)*16;
+        if(!Number.isInteger(Number(units))||Number(units)<1||Number(units)>8||!bitmap||bitmap.encoding!=='1bit'||bitmap.width!==width||bitmap.height!==16||!Array.isArray(bitmap.data)||bitmap.data.length!==16||bitmap.data.some(row=>typeof row!=='string'||row.length!==width||!/^[01]+$/.test(row)))throw new Error(`項目「${item.name}」の ${lang}/${units}マス画像データが正しくありません。`);
+        variants[lang][units]={encoding:'1bit',width,height:16,data:[...bitmap.data]};
+      }
+    }
+    if(!Object.keys(variants).length)throw new Error(`項目「${item.name}」に画像データがありません。`);
+    return {id:item.id,name:item.name,...(typeof item.nameEn==='string'&&item.nameEn?{nameEn:item.nameEn}:{}),variants};
+  });
+  if(new Set(importedItems.map(item=>item.id)).size!==importedItems.length)throw new Error('項目IDが重複しています。');
+  return {category,items:importedItems};
+}
+function applyImportedJson(data){
+  const {category,items:importedItems}=validateImportedJson(data);
+  $('categoryId').value=category.id;$('categoryName').value=category.name;
+  items.splice(0,items.length,...importedItems);
+  editingItemId=null;itemVariants={};currentImage=null;currentBitmap=null;$('pngFile').value='';$('addVariant').disabled=true;$('saveItem').disabled=true;
+  renderItems();resetEditor();$('jsonOutput').value=JSON.stringify({categories:[{id:category.id,name:category.name,items}]},null,2);
+  setStatus('outputStatus',`${category.name}（${items.length}項目）を読み込みました。項目一覧から編集できます。`,'ok');
+}
+async function loadJsonFile(){const file=$('jsonFile').files?.[0];if(!file){setStatus('outputStatus','読み込むJSONファイルを選択してください。','error');return;}try{const data=JSON.parse(await file.text());applyImportedJson(data);}catch(error){setStatus('outputStatus',`JSON読み込みエラー：${error.message}`,'error');}}
+function applyJsonText(){try{const data=JSON.parse($('jsonOutput').value);applyImportedJson(data);}catch(error){setStatus('outputStatus',`JSON反映エラー：${error.message}`,'error');}}
 function crc32(bytes){let crc=0xffffffff;for(const byte of bytes){crc^=byte;for(let bit=0;bit<8;bit++)crc=(crc>>>1)^((crc&1)?0xedb88320:0);}return (crc^0xffffffff)>>>0;}
 function makeZip(files){
   const encoder=new TextEncoder();
@@ -151,7 +194,7 @@ function downloadZip(){
     $('jsonOutput').value=text;setStatus('outputStatus',`${a.download} を作成しました。カテゴリJSONだけを格納しています。`,'ok');
   }catch(error){setStatus('outputStatus',error.message,'error');}
 }
-$('pngFile').addEventListener('change',event=>loadPng(event.target.files?.[0]));$('widthUnits').addEventListener('change',()=>{updateSizeLabel();convertCurrent();});$('fitMode').addEventListener('change',convertCurrent);$('threshold').addEventListener('input',()=>{$('thresholdLabel').value=$('threshold').value;convertCurrent();});$('invert').addEventListener('change',convertCurrent);$('addVariant').addEventListener('click',addVariant);$('saveItem').addEventListener('click',saveItem);$('clearEditor').addEventListener('click',resetEditor);$('previewJson').addEventListener('click',showJson);$('downloadJson').addEventListener('click',downloadJson);$('downloadZip').addEventListener('click',downloadZip);
+$('pngFile').addEventListener('change',event=>loadPng(event.target.files?.[0]));$('widthUnits').addEventListener('change',()=>{updateSizeLabel();convertCurrent();});$('fitMode').addEventListener('change',convertCurrent);$('threshold').addEventListener('input',()=>{$('thresholdLabel').value=$('threshold').value;convertCurrent();});$('invert').addEventListener('change',convertCurrent);$('addVariant').addEventListener('click',addVariant);$('saveItem').addEventListener('click',saveItem);$('clearEditor').addEventListener('click',resetEditor);$('previewJson').addEventListener('click',showJson);$('downloadJson').addEventListener('click',downloadJson);$('downloadZip').addEventListener('click',downloadZip);$('loadJsonFile').addEventListener('click',loadJsonFile);$('applyJson').addEventListener('click',applyJsonText);
 updateSizeLabel();resetEditor();
 </script>
 </body>
